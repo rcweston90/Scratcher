@@ -29,6 +29,7 @@
   let editor = null; // the active pad's textarea
   let views = {}; // id -> { start, end, top }
   let syncState = { pads: {} };
+  let syncStatus = null; // from the service worker; see sync.js
 
   let ready = false; // start() has loaded what's stored
   let windowId = null;
@@ -449,22 +450,126 @@
   btn.add.addEventListener('click', () => void newPad());
   btn.add.title = 'New pad';
 
-  // ── Sync note ──
+  // ── Sync status ──
+  //
+  // The service worker writes syncstatus after each run (see sync.js). The bar
+  // always shows where things stand; the button opens the details.
 
-  function refreshSyncNote() {
-    const s = syncState?.pads?.[activeId];
-    const kind = s?.big ? 'big' : s?.remoteBig ? 'remote' : '';
-    btn.sync.hidden = !kind;
-    btn.sync.dataset.kind = kind;
-    btn.sync.title = kind === 'big'
-      ? 'This pad is too big to sync, so it’s saved on this computer only. Chrome sync holds about 100 KB for all your pads.'
-      : kind === 'remote'
-        ? 'This pad got too big to sync on another computer. This is the last copy that reached this one.'
-        : '';
+  const syncEls = {
+    label: $('syncLabel'), panel: $('syncPanel'), title: $('syncTitle'),
+    summary: $('syncSummary'), facts: $('syncFacts'), help: $('syncHelp'),
+  };
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+  function ago(t, now = Date.now()) {
+    if (!t) return 'Not yet';
+    const s = Math.round((t - now) / 1000);
+    if (s > -45) return 'Just now';
+    const m = Math.round(s / 60);
+    if (m > -60) return rtf.format(m, 'minute');
+    const h = Math.round(m / 60);
+    if (h > -24) return rtf.format(h, 'hour');
+    return rtf.format(Math.round(h / 24), 'day');
   }
 
-  btn.sync.addEventListener('click', () => {
-    toast(btn.sync.dataset.kind === 'big' ? 'Too big to sync. Saved on this computer.' : 'Too big to sync from another computer');
+  const computers = (n) => `${n} other computer${n === 1 ? '' : 's'}`;
+  const HOW_TO = 'On your other computer, install Scratcher from the Chrome Web Store and sign in to Chrome with the same account, with Extensions turned on in sync settings. Dia doesn’t sync extension data, so pads in Dia stay on that computer.';
+
+  function syncText(d) {
+    switch (d.kind) {
+      case 'ok': return {
+        label: 'Synced',
+        title: 'Synced',
+        summary: `Your pads are saved to your Chrome account and shared with ${computers(d.others)}.`,
+        help: 'Edits go out a couple of seconds after you stop typing.',
+      };
+      case 'alone': return {
+        label: 'Synced here',
+        title: 'Synced, no other computer yet',
+        summary: 'Your pads are saved to Chrome sync. No other computer has picked them up yet.',
+        help: HOW_TO,
+      };
+      case 'pending': return {
+        label: 'Syncing…',
+        title: 'Syncing',
+        summary: 'Recent edits go out a couple of seconds after you stop typing.',
+        help: '',
+      };
+      case 'paused': return {
+        label: 'Sync paused',
+        title: 'Sync paused',
+        summary: `Scratcher reached ${d.error || 'Chrome’s sync limit'}. Sync starts again${d.retryAt ? ` at ${clock.format(d.retryAt)}` : ' shortly'}. Your pads are saved on this computer.`,
+        help: '',
+      };
+      case 'error': return {
+        label: 'Not syncing',
+        title: 'Not syncing',
+        summary: `The last sync failed: ${d.error || 'unknown error'}. Scratcher tries again automatically. Your pads are saved on this computer.`,
+        help: '',
+      };
+      case 'big': return {
+        label: 'Not syncing',
+        title: 'This pad isn’t syncing',
+        summary: 'This pad is too big to sync, so it’s saved on this computer only. Chrome sync holds about 100 KB for all your pads.',
+        help: 'Other pads keep syncing. This one syncs again once it’s smaller.',
+      };
+      case 'remote': return {
+        label: 'Not syncing',
+        title: 'This pad isn’t syncing',
+        summary: 'This pad got too big to sync on another computer. This is the last copy that reached this one.',
+        help: '',
+      };
+      default: return {
+        label: 'Sync off',
+        title: 'Sync off',
+        summary: 'This browser doesn’t offer extension sync storage, so pads stay on this computer.',
+        help: '',
+      };
+    }
+  }
+
+  function deviceName(dev) {
+    return dev.p || 'Unknown system';
+  }
+
+  function refreshSyncNote() {
+    const now = Date.now();
+    const d = Sync.describeStatus(syncStatus, syncState?.pads?.[activeId], now);
+    const t = syncText(d);
+    btn.sync.dataset.kind = d.kind;
+    syncEls.label.textContent = t.label;
+    syncEls.title.textContent = t.title;
+    syncEls.summary.textContent = t.summary;
+    syncEls.help.textContent = t.help;
+    syncEls.help.hidden = !t.help;
+
+    const rows = [];
+    if (d.kind !== 'off') {
+      rows.push(['Last synced', d.at ? ago(d.at, now) : 'Not yet']);
+      rows.push(['From another computer', ago(d.received, now)]);
+    }
+    const recent = d.devices.filter((dev) => dev.me || now - (Number(dev.t) || 0) < Sync.DEVICE_ACTIVE_MS);
+    for (const dev of recent) {
+      rows.push(dev.me ? ['This computer', deviceName(dev)] : ['Other computer', `${deviceName(dev)} · ${ago(dev.t, now).toLowerCase()}`]);
+    }
+    syncEls.facts.replaceChildren(...rows.flatMap(([k, v]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      return [dt, dd];
+    }));
+    syncEls.facts.hidden = !rows.length;
+  }
+
+  let syncTick = null;
+  syncEls.panel.addEventListener('toggle', (e) => {
+    clearInterval(syncTick);
+    if (e.newState === 'open') {
+      refreshSyncNote();
+      syncTick = setInterval(refreshSyncNote, 20000);
+    }
   });
 
   // ── Saving ──
@@ -556,8 +661,9 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !ready) return;
     if (changes[INBOX_KEY]?.newValue?.length) void takeInbox();
-    if (changes[K.state]) {
-      syncState = changes[K.state].newValue ?? { pads: {} };
+    if (changes[K.state] || changes[K.status]) {
+      if (changes[K.state]) syncState = changes[K.state].newValue ?? { pads: {} };
+      if (changes[K.status]) syncStatus = changes[K.status].newValue ?? null;
       refreshSyncNote();
     }
     if (changes[K.source]?.newValue?.id === myId) return;
@@ -899,6 +1005,7 @@
     }
     views = all[K.views] && typeof all[K.views] === 'object' ? all[K.views] : {};
     syncState = all[K.state] ?? { pads: {} };
+    syncStatus = all[K.status] ?? (chrome.storage.sync ? null : { state: 'off' });
     ready = true;
     renderTabs();
     activate(order.includes(all[K.active]) ? all[K.active] : order[0]);

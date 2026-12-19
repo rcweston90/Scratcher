@@ -10,7 +10,12 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(consol
 
 // Sync: the panel only touches local storage; this mirrors it to
 // chrome.storage.sync, which the browser syncs to the user's other computers.
-const syncEngine = ScratcherSync.createEngine({ local: chrome.storage.local, sync: chrome.storage.sync });
+// The platform name labels this computer in the panel's sync details.
+const platform = navigator.userAgentData?.platform || '';
+const syncEngine = ScratcherSync.createEngine(
+  { local: chrome.storage.local, sync: chrome.storage.sync },
+  { platform },
+);
 chrome.storage.onChanged.addListener((changes, area) => syncEngine.onChanged(changes, area));
 chrome.runtime.onStartup.addListener(() => syncEngine.schedule(1000));
 syncEngine.schedule(1500); // catch up on anything missed while asleep

@@ -17,9 +17,9 @@
     </div>
     <div id="bar">
       <span id="count" aria-live="off"></span>
-      <button id="syncNote" type="button" hidden>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5h7a2.5 2.5 0 0 0 .3-5 3.5 3.5 0 0 0-6.8-.7A2.6 2.6 0 0 0 4.5 11.5z"/><path d="M3 13 13 3"/></svg>
-        Not syncing
+      <button id="syncNote" type="button" popovertarget="syncPanel" aria-describedby="syncSummary" data-kind="pending">
+        <svg class="sync-icon" viewBox="0 0 16 16" aria-hidden="true"><path class="cloud" d="M4.5 12h7a2.5 2.5 0 0 0 .3-5 3.5 3.5 0 0 0-6.8-.7A2.6 2.6 0 0 0 4.5 12z"/><path class="mark ok" d="m6 9 1.4 1.4L10.2 7.6"/><path class="mark off" d="M3 13.5 13 3.5"/><path class="mark wait" d="M6.3 9.3h.01M8 9.3h.01M9.7 9.3h.01"/></svg>
+        <span id="syncLabel">Syncing…</span>
       </button>
       <div class="tools" role="toolbar" aria-label="Scratcher">
         <button id="speakBtn" class="icon" type="button" aria-pressed="false" aria-keyshortcuts="Meta+Shift+L Control+Shift+L">
@@ -39,6 +39,12 @@
     <h1 class="sr-only">Scratcher</h1>
     <p id="hint" class="sr-only">Plain text pad. Saves automatically.</p>
     <p id="live" class="sr-only" role="status" aria-live="polite"></p>
+    <div id="syncPanel" popover role="dialog" aria-labelledby="syncTitle">
+      <p id="syncTitle" class="sync-title"></p>
+      <p id="syncSummary" class="sync-summary"></p>
+      <dl id="syncFacts" class="sync-facts"></dl>
+      <p id="syncHelp" class="sync-help"></p>
+    </div>
     <div id="toast" hidden>
       <span id="toastText"></span>
       <button id="toastAction" type="button" hidden></button>

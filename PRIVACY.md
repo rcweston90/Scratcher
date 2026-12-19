@@ -1,6 +1,6 @@
 # Scratcher privacy policy
 
-Last updated: November 1, 2026
+Last updated: December 19, 2026
 
 This policy is also published as a web page at https://rcweston90.github.io/Scratcher/privacy.html. The two say the same thing.
 
@@ -20,6 +20,7 @@ From version 0.6.0, Scratcher also saves your pads to your browser's own sync st
 - This sync is done entirely by your browser, under its own privacy policy. Scratcher doesn't run a server and never sends your text to the developer.
 - If your browser isn't signed in, sync is turned off, or extension syncing is turned off in your browser's sync settings, your pads stay on this computer only. Some Chromium browsers don't offer sync at all.
 - Chrome sync holds about 100 KB for all of Scratcher's pads. A pad that doesn't fit is marked "Not syncing" and stays on the computer where it was written.
+- From version 0.6.1, each computer also saves a small entry to that sync storage: a random ID that Scratcher makes up for the computer, its operating system name (for example "macOS"), and when it last synced. Scratcher uses these only to show you which of your computers share your pads. Entries for computers not seen for 90 days are removed.
 
 ## What Scratcher doesn't do
 

@@ -9,12 +9,16 @@
 //   pads          { order: [id], deleted: { id: time } }
 //   pad:<id>      { id, name, text, rev, at }
 //   syncstate     { joined, pads: { id: { base, big, remoteBig } } }
+//   syncstatus    { state, at, received, devices, error, retryAt }  for the panel
+//   device        { id }  this computer's sync identity, never synced itself
 //
 // Sync storage (Chrome sync, about 100 KB in all, 8 KB per item):
 //   i             { o: [id], d: { id: time } }
 //   m:<id>        { n: name, r: rev, a: time, c: chunk count, x: 1 if too big }
 //   c:<id>:<k>    [rev, text]  each chunk carries its rev, so a pad whose
 //                 chunks arrive from different edits is never stitched together.
+//   dv:<id>       { t: last seen, p: platform }  one per computer, so the panel
+//                 can show whether another computer is using these pads.
 //
 // A pad edited on two computers before either synced keeps both versions: the
 // incoming one takes the pad, this computer's text becomes a "(copy)" pad.
@@ -28,6 +32,9 @@
   const TOMBSTONE_MS = 30 * 24 * 3600 * 1000;
   const MAX_PADS = 30;
   const LEGACY_ID = 'legacy';
+  const HEARTBEAT_MS = 6 * 3600 * 1000; // how often a computer refreshes its dv: item
+  const DEVICE_ACTIVE_MS = 30 * 24 * 3600 * 1000; // counted as "using these pads"
+  const DEVICE_DROP_MS = 90 * 24 * 3600 * 1000; // dv: items older than this are removed
 
   const K = {
     index: 'pads',
@@ -36,11 +43,14 @@
     source: '__source',
     views: 'views',
     active: 'active',
+    status: 'syncstatus',
+    device: 'device',
   };
   const S = {
     index: 'i',
     meta: (id) => `m:${id}`,
     chunk: (id, k) => `c:${id}:${k}`,
+    device: (id) => `dv:${id}`,
   };
 
   const newId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
@@ -176,7 +186,8 @@
   // api.local / api.sync: { get(keys), set(items), remove(keys) } returning promises.
   // Returns a summary for logging and tests.
 
-  async function reconcile(api, { now = Date.now(), budget = BUDGET } = {}) {
+  // device: { id, p } for this computer, or null to leave dv: items alone.
+  async function reconcile(api, { now = Date.now(), budget = BUDGET, device = null } = {}) {
     await migrate(api.local);
     const [loc, rem] = await Promise.all([api.local.get(null), api.sync.get(null)]);
 
@@ -189,7 +200,7 @@
     for (const [id, s] of Object.entries(state.pads ?? {})) st[id] = { ...s };
     let joined = Boolean(state.joined);
 
-    const summary = { pulled: [], added: [], removedHere: [], conflicts: [], pushed: [], big: [], removedThere: 0, incomplete: [], wrote: { local: false, sync: false } };
+    const summary = { pulled: [], added: [], removedHere: [], conflicts: [], pushed: [], big: [], removedThere: 0, incomplete: [], devices: [], wrote: { local: false, sync: false } };
     const localSet = {};
     const localRemove = new Set();
     const setPad = (p) => {
@@ -348,6 +359,31 @@
     const want = {};
     want[S.index] = { o: [], d: deleted };
     let used = itemBytes(S.index, { o: order, d: deleted });
+
+    // Computers: refresh this one's dv: item now and then, drop long-gone ones.
+    const deviceSet = {};
+    const deviceRemove = [];
+    for (const [key, v] of Object.entries(rem)) {
+      if (!key.startsWith('dv:')) continue;
+      const id = key.slice(3);
+      const t = Number(v?.t) || 0;
+      if (device && id === device.id) continue;
+      if (now - t > DEVICE_DROP_MS) {
+        deviceRemove.push(key);
+        continue;
+      }
+      used += itemBytes(key, v);
+      summary.devices.push({ id, t, p: typeof v?.p === 'string' ? v.p : '', me: false });
+    }
+    if (device) {
+      const key = S.device(device.id);
+      const cur = rem[key];
+      const fresh = cur && now - (Number(cur.t) || 0) < HEARTBEAT_MS && cur.p === (device.p ?? '');
+      const mine = fresh ? cur : { t: now, p: device.p ?? '' };
+      if (!fresh) deviceSet[key] = mine;
+      used += itemBytes(key, mine);
+      summary.devices.unshift({ id: device.id, t: mine.t, p: mine.p, me: true });
+    }
     const keep = (id) => {
       for (const [key, v] of Object.entries(rem)) {
         if (key === S.meta(id) || key.startsWith(`c:${id}:`)) {
@@ -404,6 +440,8 @@
     }
     const remove = Object.keys(rem).filter((key) => /^[mc]:/.test(key) && !(key in want));
     summary.removedThere = remove.length;
+    Object.assign(set, deviceSet);
+    remove.push(...deviceRemove);
 
     if (remove.length) await api.sync.remove(remove);
     if (Object.keys(set).length) await api.sync.set(set);
@@ -432,14 +470,74 @@
     return summary;
   }
 
+  // ── Sync status, for the panel ──
+  //
+  // state: 'ok'       last run reached Chrome sync
+  //        'pending'  edits here wait to go out
+  //        'paused'   Chrome's write limit was hit; retryAt says when it goes again
+  //        'error'    the last run failed; error says why
+  //        'off'      this browser has no sync storage
+  // at:       last time a run reached Chrome sync
+  // received: last time a change from another computer arrived
+  // devices:  [{ id, t, p, me }] computers seen in the last 90 days
+
+  function classifyError(msg) {
+    if (/MAX_WRITE_OPERATIONS_PER_HOUR/.test(msg)) return { state: 'paused', wait: 10 * 60 * 1000, error: 'Chrome’s hourly sync limit' };
+    if (/MAX_WRITE_OPERATIONS_PER_MINUTE/.test(msg)) return { state: 'paused', wait: 61 * 1000, error: 'Chrome’s per-minute sync limit' };
+    if (/QUOTA_BYTES/.test(msg)) return { state: 'error', wait: 30 * 1000, error: 'Chrome sync storage is full' };
+    return { state: 'error', wait: 30 * 1000, error: msg.slice(0, 160) };
+  }
+
+  // What the panel shows. pad: this pad's syncstate entry, or undefined.
+  function describeStatus(status, pad, now = Date.now()) {
+    const st = status && typeof status === 'object' ? status : {};
+    const devices = Array.isArray(st.devices) ? st.devices : [];
+    const others = devices.filter((d) => !d.me && now - (Number(d.t) || 0) < DEVICE_ACTIVE_MS);
+    const base = { at: Number(st.at) || 0, received: Number(st.received) || 0, devices, others: others.length };
+    if (st.state === 'off') return { ...base, kind: 'off', label: 'Sync off' };
+    if (st.state === 'error') return { ...base, kind: 'error', label: 'Not syncing', error: st.error || '' };
+    if (pad?.big) return { ...base, kind: 'big', label: 'Not syncing' };
+    if (pad?.remoteBig) return { ...base, kind: 'remote', label: 'Not syncing' };
+    if (st.state === 'paused') return { ...base, kind: 'paused', label: 'Sync paused', retryAt: Number(st.retryAt) || 0, error: st.error || '' };
+    if (st.state === 'pending' || !st.state) return { ...base, kind: 'pending', label: 'Syncing…' };
+    if (!others.length) return { ...base, kind: 'alone', label: 'Synced' };
+    return { ...base, kind: 'ok', label: 'Synced' };
+  }
+
   // ── Service-worker side: run reconcile after changes, one at a time ──
 
-  function createEngine(api, { log = console } = {}) {
+  function createEngine(api, { log = console, platform = '' } = {}) {
     let timer = null;
     let firstAt = 0;
     let running = null;
     let again = false;
     let pausedUntil = 0;
+    let status = null; // last status written, so unchanged ones aren't rewritten
+    let device = null;
+
+    async function getDevice() {
+      if (device) return device;
+      const r = await api.local.get(K.device);
+      let id = r[K.device]?.id;
+      if (typeof id !== 'string' || !/^[a-z0-9]{8,}$/.test(id)) {
+        id = newId() + newId();
+        await api.local.set({ [K.device]: { id } });
+      }
+      device = { id, p: platform };
+      return device;
+    }
+
+    async function setStatus(next) {
+      if (!status) status = (await api.local.get(K.status))[K.status] ?? {};
+      const merged = { ...status, ...next };
+      if (JSON.stringify(merged) === JSON.stringify(status)) return;
+      status = merged;
+      try {
+        await api.local.set({ [K.status]: merged });
+      } catch (err) {
+        log.warn?.('Scratcher sync: could not save status', err);
+      }
+    }
 
     function schedule(delay, maxWait = 10000) {
       const now = Date.now();
@@ -456,14 +554,26 @@
         return running;
       }
       running = (async () => {
+        if (!api.sync) {
+          await setStatus({ state: 'off', error: '' });
+          return;
+        }
         try {
-          const result = await reconcile(api);
-          if (result.retry || result.incomplete.length) schedule(1500);
+          const now = Date.now();
+          const result = await reconcile(api, { now, device: await getDevice() });
+          const received = result.pulled.length || result.added.length || result.conflicts.length || result.removedHere.length;
+          const devices = result.devices.map(({ id, t, p, me }) => ({ id, t, p, me }));
+          if (result.retry || result.incomplete.length) {
+            await setStatus({ state: 'pending', devices, ...(received ? { received: now } : {}) });
+            schedule(1500);
+          } else {
+            await setStatus({ state: 'ok', at: now, error: '', retryAt: 0, devices, ...(received ? { received: now } : {}) });
+          }
         } catch (err) {
           const msg = String(err?.message ?? err);
-          if (/MAX_WRITE_OPERATIONS_PER_HOUR/.test(msg)) pausedUntil = Date.now() + 10 * 60 * 1000;
-          else if (/MAX_WRITE_OPERATIONS_PER_MINUTE/.test(msg)) pausedUntil = Date.now() + 61 * 1000;
-          else pausedUntil = Date.now() + 30 * 1000;
+          const c = classifyError(msg);
+          pausedUntil = Date.now() + c.wait;
+          await setStatus({ state: c.state, error: c.error, retryAt: pausedUntil });
           log.warn?.('Scratcher sync: will retry', msg);
           schedule(0);
         }
@@ -479,19 +589,23 @@
     // Local edits wait for a pause in typing; changes from sync come in quickly.
     function onChanged(changes, area) {
       if (area === 'sync') {
-        if (Object.keys(changes).some((k) => k === S.index || /^[mc]:/.test(k))) schedule(400, 2000);
+        if (Object.keys(changes).some((k) => k === S.index || /^([mc]|dv):/.test(k))) schedule(400, 2000);
         return;
       }
       if (area !== 'local') return;
       if (changes[K.source]?.newValue?.id === 'sync') return;
-      if (Object.keys(changes).some((k) => k === K.index || k.startsWith('pad:'))) schedule(2000, 10000);
+      if (Object.keys(changes).some((k) => k === K.index || k.startsWith('pad:'))) {
+        if (status?.state !== 'paused' && status?.state !== 'off') void setStatus({ state: 'pending' });
+        schedule(2000, 10000);
+      }
     }
 
-    return { schedule, run, onChanged };
+    return { schedule, run, onChanged, status: () => status };
   }
 
   const api = {
     K, S, BUDGET, QUOTA_BYTES, QUOTA_BYTES_PER_ITEM, MAX_PADS, LEGACY_ID,
+    HEARTBEAT_MS, DEVICE_ACTIVE_MS, DEVICE_DROP_MS, classifyError, describeStatus,
     newId, newRev, autoLabel, padLabel, jsonBytes, itemBytes, chunkText, chunkBudget,
     readIndex, readPads, readRemotePad, migrate, reconcile, createEngine,
   };

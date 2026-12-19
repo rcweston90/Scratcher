@@ -12,6 +12,7 @@
   --drop: rgba(255, 200, 31, 0.08);
   --toast-bg: #1d1d1f;
   --toast-text: #fafafa;
+  --warn-line: #b25e00;
   color-scheme: light;
 }
 
@@ -30,6 +31,7 @@
     --drop: rgba(255, 210, 77, 0.07);
     --toast-bg: #ececee;
     --toast-text: #1e1e20;
+    --warn-line: #ffb14d;
     color-scheme: dark;
   }
 }
@@ -249,36 +251,123 @@ body.single .tab {
 
 #syncNote {
   flex: 0 0 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
   font-size: 11px;
-  line-height: 1.2;
+  line-height: 1;
   white-space: nowrap;
 }
 
-#syncNote[hidden] {
-  display: none;
+#syncLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-#syncNote:hover {
+#syncNote:hover,
+#syncNote:focus-visible {
   background: var(--hover);
   color: var(--text);
 }
 
+#syncNote:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Problems get a stronger outline as well as their own label and icon. */
+#syncNote[data-kind="error"],
+#syncNote[data-kind="big"],
+#syncNote[data-kind="remote"],
+#syncNote[data-kind="paused"] {
+  border-color: var(--warn-line);
+  color: var(--text);
+}
+
 #syncNote svg {
-  width: 13px;
-  height: 13px;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.3;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+#syncNote .mark { display: none; }
+#syncNote[data-kind="ok"] .ok,
+#syncNote[data-kind="alone"] .ok { display: inline; }
+#syncNote[data-kind="pending"] .wait { display: inline; stroke-width: 1.6; }
+#syncNote[data-kind="error"] .off,
+#syncNote[data-kind="big"] .off,
+#syncNote[data-kind="remote"] .off,
+#syncNote[data-kind="paused"] .off,
+#syncNote[data-kind="off"] .off { display: inline; }
+
+#syncNote[data-kind="pending"] .wait {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
+}
+
+/* ── Sync details ── */
+
+#syncPanel {
+  inset: 88px 8px auto auto;
+  width: min(300px, calc(100vw - 16px));
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
+}
+
+#syncPanel p { margin: 0; }
+
+.sync-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px !important;
+}
+
+.sync-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.sync-facts[hidden] { display: none; }
+
+.sync-facts dt { color: var(--muted); }
+
+.sync-facts dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-help {
+  margin-top: 10px !important;
+  color: var(--muted);
+}
+
+.sync-help[hidden] { display: none; }
 
 button {
   font: inherit;
@@ -431,12 +520,14 @@ body.dragging .editor {
 
 @media (prefers-reduced-motion: reduce) {
   #toast { animation: none; }
+  #syncNote[data-kind="pending"] .wait { animation: none; }
 }
 
 @media (forced-colors: active) {
   .icon[aria-pressed="true"] { outline: 2px solid CanvasText; }
   .tab[aria-selected="true"]::after { background: Highlight; }
   #toast { border: 1px solid CanvasText; }
+  #syncPanel { border-color: CanvasText; }
 }
 
 .sr-only {
